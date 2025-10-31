@@ -1,0 +1,324 @@
+// This is your Prisma schema file,
+// learn more about it in the docs: https://pris.ly/d/prisma-schema
+
+// Looking for ways to speed up your queries, or scale easily with your serverless or edge functions?
+// Try Prisma Accelerate: https://pris.ly/cli/accelerate-init
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+generator client {
+  provider = "prisma-client-js"
+  output   = "./node_modules/.prisma/client"
+}
+
+enum UserRole {
+  USER
+  ADMIN
+  MARKET_ADMIN
+}
+
+enum ListingStatus {
+  DRAFT
+  ACTIVE
+  SOLD
+  EXPIRED
+  REJECTED
+}
+
+enum PropertyType {
+  APARTMENT
+  HOUSE
+  VILLA
+  LAND
+  COMMERCIAL
+  OTHER
+}
+
+enum FuelType {
+  PETROL
+  DIESEL
+  HYBRID
+  ELECTRIC
+  OTHER
+}
+
+enum TransmissionType {
+  AUTOMATIC
+  MANUAL
+  OTHER
+}
+
+enum AttributeType {
+  TEXT
+  NUMBER
+  SELECT
+  MULTISELECT
+  BOOLEAN
+  DATE
+}
+
+// ============ EAV MODEL FOR DYNAMIC ATTRIBUTES ============
+
+// Attribute template definition
+model Attribute {
+  id                String   @id @default(cuid())
+  name              String
+  label             String
+  type              AttributeType
+  unit              String?  // e.g., "м²", "км", "ГБ"
+  
+  // Validation rules stored as JSON
+  validationRules   Json?    // { min, max, pattern, required, etc. }
+  
+  // For select/multiselect options
+  options           AttributeOption[]
+  
+  // Relations
+  categoryAttributes CategoryAttribute[]
+  productAttributes  ProductAttribute[]
+  
+  createdAt         DateTime @default(now())
+  updatedAt         DateTime @updatedAt
+  
+  @@index([name])
+}
+
+// Attribute options for select/multiselect fields
+model AttributeOption {
+  id          String   @id @default(cuid())
+  attributeId String
+  attribute   Attribute @relation(fields: [attributeId], references: [id], onDelete: Cascade)
+  
+  value       String   // Internal value
+  label       String   // Display label
+  sortOrder   Int      @default(0)
+  
+  // Relations
+  productAttributes ProductAttribute[]
+  
+  @@unique([attributeId, value])
+  @@index([attributeId])
+}
+
+// Link between categories and attributes
+model CategoryAttribute {
+  id          String   @id @default(cuid())
+  categoryId  String
+  category    Category @relation(fields: [categoryId], references: [id], onDelete: Cascade)
+  
+  attributeId String
+  attribute   Attribute @relation(fields: [attributeId], references: [id], onDelete: Cascade)
+  
+  isRequired  Boolean  @default(false)
+  sortOrder   Int      @default(0)
+  isFilterable Boolean @default(false)
+  isSearchable Boolean @default(false)
+  
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+  
+  @@unique([categoryId, attributeId])
+  @@index([categoryId])
+  @@index([attributeId])
+}
+
+// Actual attribute values for products
+model ProductAttribute {
+  id          String   @id @default(cuid())
+  productId   String
+  product     Listing  @relation(fields: [productId], references: [id], onDelete: Cascade)
+  
+  attributeId String
+  attribute   Attribute @relation(fields: [attributeId], references: [id])
+  
+  // Typed columns for different value types
+  stringValue     String?
+  numberValue     Float?
+  booleanValue    Boolean?
+  dateValue       DateTime?
+  
+  // For select fields
+  selectedOptionId String?
+  selectedOption   AttributeOption? @relation(fields: [selectedOptionId], references: [id])
+  
+  // For multiselect (stored as JSON array of option IDs)
+  multiSelectValues Json?
+  
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+  
+  @@unique([productId, attributeId])
+  @@index([productId])
+  @@index([attributeId])
+}
+
+// ============ MULTI-TENANT MARKET CONFIGURATION ============
+
+// Multi-tenant market configuration
+model Market {
+  id                String    @id @default(cuid())
+  code              String    @unique // 'oman', 'ukraine', 'uae'
+  name              String
+  countryCode       String    @unique // 'OM', 'UA', 'AE'
+  currency          String    // 'OMR', 'UAH', 'AED'
+  timezone          String    @default("UTC")
+  domain            String?   @unique // souqspaces.om, souqspaces.ua
+  
+  // Feature flags for this market
+  features          Json      @default("{\"auctions\": false, \"escrow\": false, \"shipping\": true, \"reviews\": true}")
+  
+  // Regulations for this market
+  regulations       Json      @default("{\"requireIdVerification\": false, \"allowAnonymousPosting\": true, \"taxRequired\": false}")
+  
+  // Market-specific configuration
+  config            Json      @default("{}")
+  
+  isActive          Boolean   @default(true)
+  
+  categories        Category[]
+  listings          Listing[]
+  users             User[]
+  
+  createdAt         DateTime  @default(now())
+  updatedAt         DateTime  @updatedAt
+}
+
+// Dynamic categories per market
+model Category {
+  id                String    @id @default(cuid())
+  marketId          String
+  market            Market    @relation(fields: [marketId], references: [id], onDelete: Cascade)
+  
+  name              String
+  slug              String
+  description       String?
+  icon              String?
+  
+  // Parent category for nested structure
+  parentId          String?
+  parent            Category? @relation("CategoryHierarchy", fields: [parentId], references: [id])
+  children          Category[] @relation("CategoryHierarchy")
+  
+  // Dynamic fields for this category (JSON schema) - DEPRECATED, use CategoryAttribute instead
+  fields            Json      @default("[]") // Array of field definitions
+  
+  // Validation rules - DEPRECATED, use Attribute.validationRules instead
+  validation        Json      @default("{}")
+  
+  isActive          Boolean   @default(true)
+  order             Int       @default(0)
+  
+  // EAV Relations
+  attributes        CategoryAttribute[]
+  
+  listings          Listing[]
+  
+  createdAt         DateTime  @default(now())
+  updatedAt         DateTime  @updatedAt
+  
+  @@unique([marketId, slug])
+}
+
+model User {
+  id                 String    @id @default(cuid())
+  email              String    @unique
+  password           String
+  name               String?
+  phone              String?
+  role               UserRole  @default(USER)
+  locale             String    @default("en")
+  hashedRefreshToken String?
+  
+  // Multi-market support
+  marketId           String?
+  market             Market?   @relation(fields: [marketId], references: [id])
+  
+  listings           Listing[]
+  createdAt          DateTime  @default(now())
+  updatedAt          DateTime  @updatedAt
+}
+
+model Listing {
+  id             String           @id @default(cuid())
+  
+  // Multi-market support
+  marketId       String
+  market         Market           @relation(fields: [marketId], references: [id], onDelete: Cascade)
+  
+  categoryId     String
+  category       Category         @relation(fields: [categoryId], references: [id])
+  
+  title          String
+  description    String
+  price          Decimal          @db.Decimal(12, 2)
+  currency       String
+  
+  // Flexible location data
+  location       Json? // { country, city, address, coordinates }
+  
+  status         ListingStatus    @default(DRAFT)
+  
+  sellerId       String
+  seller         User             @relation(fields: [sellerId], references: [id])
+  
+  // Dynamic fields based on category - DEPRECATED, use ProductAttribute instead
+  customFields   Json? // Store category-specific fields
+  
+  // EAV Relations
+  attributes     ProductAttribute[]
+  
+  property       PropertyListing?
+  vehicle        VehicleListing?
+  media          ListingMedia[]
+  
+  publishedAt    DateTime?
+  expiresAt      DateTime?
+  createdAt      DateTime         @default(now())
+  updatedAt      DateTime         @updatedAt
+  
+  @@index([marketId])
+  @@index([categoryId])
+  @@index([sellerId])
+}
+
+model PropertyListing {
+  id          String        @id @default(cuid())
+  listingId   String        @unique
+  listing     Listing       @relation(fields: [listingId], references: [id])
+  type        PropertyType
+  bedrooms    Int?
+  bathrooms   Int?
+  area        Float?
+  furnished   Boolean?
+  createdAt   DateTime      @default(now())
+  updatedAt   DateTime      @updatedAt
+}
+
+model VehicleListing {
+  id           String            @id @default(cuid())
+  listingId    String            @unique
+  listing      Listing           @relation(fields: [listingId], references: [id])
+  make         String
+  model        String
+  year         Int
+  km           Int?
+  transmission TransmissionType
+  fuel         FuelType
+  createdAt    DateTime          @default(now())
+  updatedAt    DateTime          @updatedAt
+}
+
+model ListingMedia {
+  id        String   @id @default(cuid())
+  listingId String
+  listing   Listing  @relation(fields: [listingId], references: [id])
+  url       String
+  width     Int?
+  height    Int?
+  key       String?
+  order     Int      @default(0)
+  createdAt DateTime @default(now())
+}
